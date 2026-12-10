@@ -1,0 +1,64 @@
+"""Integration smoke test against a local Production server using token test-token.
+
+Run with: python tests/api_smoke.py (server on localhost:5009).
+Uses isolated synthetic Telegram identities and deletes the records it creates.
+"""
+import hashlib
+import hmac
+import json
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+BASE = "http://localhost:5009"
+TOKEN = "test-token"
+
+
+def auth(user_id, age=0):
+    values = {"auth_date": str(int(time.time()) - age), "user": json.dumps({"id": user_id, "first_name": "Test"}, separators=(",", ":"))}
+    check = "\n".join(f"{k}={v}" for k, v in sorted(values.items()))
+    secret = hmac.new(b"WebAppData", TOKEN.encode(), hashlib.sha256).digest()
+    values["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    return urllib.parse.urlencode(values)
+
+
+def call(path, method="GET", body=None, identity=None):
+    headers = {"Content-Type": "application/json"}
+    if identity is not None:
+        headers["X-Telegram-Init-Data"] = identity
+    request = urllib.request.Request(BASE + path, method=method, headers=headers, data=json.dumps(body).encode() if body is not None else None)
+    try:
+        with urllib.request.urlopen(request) as response:
+            content = response.read()
+            return response.status, json.loads(content) if content else None
+    except urllib.error.HTTPError as error:
+        return error.code, None
+
+
+owner, other = auth(987654321), auth(987654322)
+assert call("/api/data")[0] == 401, "Production must reject missing Telegram authentication even with ALLOW_DEV_AUTH"
+assert call("/api/data", identity=auth(987654321, 90000))[0] == 401, "Expired authentication must be rejected"
+assert call("/api/data", identity=owner + "x")[0] == 401, "Modified authentication must be rejected"
+status, order = call("/api/orders", "POST", {"title": "Smoke test", "date": "2026-12-10", "price": 5000, "cost": 2400, "status": "done"}, owner)
+assert status == 200
+order_id = order["id"]
+expense_id = None
+try:
+    assert call("/api/orders", "POST", {"title": "Invalid", "date": "2026-12-10", "price": -1, "cost": 0, "status": "done"}, owner)[0] == 400
+    assert call("/api/payments", "POST", {"orderId": order_id, "amount": 2000, "date": "2026-12-10"}, other)[0] == 404
+    assert call("/api/payments", "POST", {"orderId": order_id, "amount": 2000, "date": "2026-12-10"}, owner)[0] == 200
+    status, expense = call("/api/expenses", "POST", {"title": "Test", "category": "Аренда", "amount": 300, "date": "2026-12-10", "kind": "overhead"}, owner)
+    assert status == 200
+    expense_id = expense["id"]
+    status, data = call("/api/data", identity=owner)
+    assert status == 200 and any(o["id"] == order_id for o in data["orders"])
+    assert any(p["orderId"] == order_id and p["amount"] == 2000 for p in data["payments"])
+    assert any(e["id"] == expense_id for e in data["expenses"])
+    assert all(o["id"] != order_id for o in call("/api/data", identity=other)[1]["orders"])
+    assert call(f"/api/orders/{order_id}", "DELETE", identity=other)[0] == 404
+    print("API smoke test passed: authentication, isolation, validation, orders, payments, expenses")
+finally:
+    call(f"/api/orders/{order_id}", "DELETE", identity=owner)
+    if expense_id:
+        call(f"/api/expenses/{expense_id}", "DELETE", identity=owner)
