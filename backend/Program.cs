@@ -95,7 +95,8 @@ record PaymentInput(Guid OrderId, decimal Amount, DateOnly Date);
 
 static class TelegramAuth {
     public static long? Validate(string initData, string? token) {
-        if (string.IsNullOrEmpty(initData) || string.IsNullOrEmpty(token)) return null;
+        if (string.IsNullOrEmpty(initData) || string.IsNullOrWhiteSpace(token)) return null;
+        token = token.Trim();
         try {
             var pairs=initData.Split('&').Select(s=>s.Split('=',2)).ToDictionary(p=>Uri.UnescapeDataString(p[0]), p=>Uri.UnescapeDataString(p.Length>1 ? p[1].Replace('+',' ') : ""));
             if (!pairs.Remove("hash", out var hash) || !pairs.TryGetValue("auth_date",out var date) || !long.TryParse(date,out var seconds)) return null;
@@ -111,21 +112,42 @@ static class TelegramAuth {
 
 class TelegramBot(IConfiguration config, ILogger<TelegramBot> logger) : BackgroundService {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
-        var token=config["TELEGRAM_BOT_TOKEN"]; var url=config["APP_URL"]?.TrimEnd('/');
-        if(string.IsNullOrWhiteSpace(token) || !Uri.TryCreate(url,UriKind.Absolute,out var appUri) || appUri.Scheme!="https") { logger.LogInformation("Telegram bot disabled: configure TELEGRAM_BOT_TOKEN and HTTPS APP_URL"); return; }
+        var token=config["TELEGRAM_BOT_TOKEN"]?.Trim();
+        if(string.IsNullOrWhiteSpace(token)) { logger.LogError("Telegram bot disabled: TELEGRAM_BOT_TOKEN is missing in application service variables"); return; }
+        var url=config["APP_URL"]?.Trim().TrimEnd('/');
+        if(!IsHttpsUrl(url) && !string.IsNullOrWhiteSpace(config["RAILWAY_PUBLIC_DOMAIN"])) url="https://"+config["RAILWAY_PUBLIC_DOMAIN"]!.Trim().TrimEnd('/');
+        if(!IsHttpsUrl(url)) {
+            logger.LogWarning("Telegram Mini App URL is missing or invalid. Set APP_URL to the public HTTPS URL, or generate a Railway domain. The bot will reply without an app button until configured.");
+            url=null;
+        }
         using var http=new HttpClient { Timeout=TimeSpan.FromSeconds(40) }; var api=$"https://api.telegram.org/bot{token}/"; long offset=0;
+        logger.LogInformation("Telegram bot polling started. Mini App URL configured: {Configured}", url is not null);
         while(!stoppingToken.IsCancellationRequested) {
             try {
-                using var response=await http.GetAsync(api+$"getUpdates?timeout=25&offset={offset}",stoppingToken); response.EnsureSuccessStatusCode();
-                using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync(stoppingToken));
+                using var response=await http.GetAsync(api+$"getUpdates?timeout=25&offset={offset}",stoppingToken);
+                var responseBody=await response.Content.ReadAsStringAsync(stoppingToken);
+                if(!response.IsSuccessStatusCode) {
+                    logger.LogError("Telegram getUpdates failed ({Status}): {Details}. A 409 can mean an existing webhook or another bot instance; 401 or 404 can mean an invalid token.", (int)response.StatusCode, SafeTelegramError(responseBody).Replace(token,"[redacted]"));
+                    await Task.Delay(5000,stoppingToken); continue;
+                }
+                using var json=JsonDocument.Parse(responseBody);
                 foreach(var update in json.RootElement.GetProperty("result").EnumerateArray()) {
                     offset=update.GetProperty("update_id").GetInt64()+1;
                     if(!update.TryGetProperty("message",out var message) || !message.TryGetProperty("text",out var text) || !(text.GetString()??"").StartsWith("/start")) continue;
                     var chatId=message.GetProperty("chat").GetProperty("id").GetInt64();
-                    await http.PostAsJsonAsync(api+"sendMessage",new { chat_id=chatId, text="Привет! 🌷\nMaison Flowers поможет вести заказы, расходы и видеть прибыль в одном месте.", reply_markup=new { inline_keyboard=new[] { new[] { new { text="Открыть Maison Flowers", web_app=new { url } } } } } },stoppingToken);
+                    object payload = url is null
+                        ? new { chat_id=chatId, text="Привет! 🌷 Maison Flowers пока настраивается. Попробуйте немного позже." }
+                        : new { chat_id=chatId, text="Привет! 🌷\nMaison Flowers поможет вести заказы, расходы и видеть прибыль в одном месте.", reply_markup=new { inline_keyboard=new[] { new[] { new { text="Открыть Maison Flowers", web_app=new { url } } } } } };
+                    using var sent=await http.PostAsJsonAsync(api+"sendMessage",payload,stoppingToken);
+                    if(!sent.IsSuccessStatusCode) logger.LogError("Telegram sendMessage failed ({Status}): {Details}", (int)sent.StatusCode, SafeTelegramError(await sent.Content.ReadAsStringAsync(stoppingToken)).Replace(token,"[redacted]"));
                 }
             } catch(OperationCanceledException) when(stoppingToken.IsCancellationRequested) { break; }
             catch(Exception e) { logger.LogWarning("Telegram polling error: {Message}", e.Message.Replace(token,"[redacted]")); await Task.Delay(5000,stoppingToken); }
         }
+    }
+    private static bool IsHttpsUrl(string? url) => Uri.TryCreate(url,UriKind.Absolute,out var uri) && uri.Scheme==Uri.UriSchemeHttps;
+    private static string SafeTelegramError(string response) {
+        try { using var json=JsonDocument.Parse(response); return json.RootElement.TryGetProperty("description",out var description) ? description.GetString() ?? "Unknown Telegram error" : "Unknown Telegram error"; }
+        catch { return "Unable to read Telegram error response"; }
     }
 }
