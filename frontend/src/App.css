@@ -26,3 +26,20 @@
 .payment-empty{background:#222b24}.delete-link{color:#e7aea5}.loading{color:#b4c7b0}.error{background:#563936;color:#ffcec1}
 .overlay{background:#080d0ac9}.modal{background:#202922;box-shadow:0 -10px 50px #0007}.field>span{color:#c3d2bd}.field input,.field select,.field textarea{background:#29352b;border-color:#465848;color:#f0f3ed}.field input:focus,.field select:focus,.field textarea:focus{border-color:#b8d0a7;box-shadow:0 0 0 3px #52674b}.field input::placeholder,.field textarea::placeholder{color:#9bac99}.modal-error{color:#ffc4b8}
 @media(max-width:480px){.header{height:80px}.brand-logo{width:135px;height:72px}}
+
+.form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.form-grid > .field { min-width: 0; }
+.field input[type="date"] {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.field input[type="date"]::-webkit-date-and-time-value { min-width: 0; text-align: left; }
+.field input[type="date"]::-webkit-datetime-edit { padding: 0; }
+@media(max-width:480px) {
+  .form-grid-date { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .field input, .field select, .field textarea { font-size: 16px; }
+}
