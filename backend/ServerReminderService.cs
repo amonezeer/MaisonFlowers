@@ -1,0 +1,110 @@
+using System.Net.Http.Json;
+using System.Text.Json;
+using Npgsql;
+
+public static class ServerReminder
+{
+    private static readonly TimeZoneInfo Kyiv = TimeZoneInfo.FindSystemTimeZoneById("Europe/Kyiv");
+
+    public static DateOnly? DueMonth(DateTimeOffset utcNow)
+    {
+        var local = TimeZoneInfo.ConvertTime(utcNow, Kyiv);
+        return local.Day == 15 && local.Hour >= 10 ? new DateOnly(local.Year, local.Month, 1) : null;
+    }
+
+    public static string? CardNumber(string? input)
+    {
+        if (string.IsNullOrWhiteSpace(input)) return null;
+        var digits = new string(input.Where(c => c is >= '0' and <= '9').ToArray());
+        return digits.Length is >= 13 and <= 19 && input.All(c => c is >= '0' and <= '9' || c is ' ' or '-') ? digits : null;
+    }
+
+    public static string? PaymentUrl(string? card)
+    {
+        if (card is null) return null;
+        var form = JsonSerializer.Serialize(new { form = new { receiver = new { source = "manual", number = card }, amount = "250", currency = "UAH" } });
+        return "https://next.privat24.ua/money-transfer/form/" + Uri.EscapeDataString(form);
+    }
+
+    public static object Message(long chatId, string? card)
+    {
+        var text = "🌷 Напоминание: сегодня нужно оплатить сервер Maison Flowers.\n\nСумма: 250 ₴";
+        var buttons = new List<object[]>();
+        if (card is not null)
+        {
+            text += $"\nКарта получателя: {card}";
+            buttons.Add([new { text = "Оплатить 250 ₴", url = PaymentUrl(card) }]);
+            buttons.Add([new { text = "Скопировать номер карты", copy_text = new { text = card } }]);
+        }
+        return buttons.Count == 0 ? new { chat_id = chatId, text } : new { chat_id = chatId, text, reply_markup = new { inline_keyboard = buttons } };
+    }
+}
+
+class ServerReminderService(IConfiguration config, NpgsqlDataSource db, ILogger<ServerReminderService> logger) : BackgroundService
+{
+    private static readonly TimeSpan Interval = TimeSpan.FromMinutes(1);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var token = config["TELEGRAM_BOT_TOKEN"]?.Trim();
+        if (string.IsNullOrWhiteSpace(token)) { logger.LogWarning("Server reminders disabled: TELEGRAM_BOT_TOKEN is missing"); return; }
+        var card = ServerReminder.CardNumber(config["SERVER_PAYMENT_CARD"]);
+        if (card is null) { logger.LogWarning("Server reminders disabled: SERVER_PAYMENT_CARD is missing or invalid"); return; }
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                if (ServerReminder.DueMonth(DateTimeOffset.UtcNow) is { } month)
+                    await SendDueAsync(month, token, card, http, stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+            catch (Exception e) { logger.LogError("Server reminder failed: {Error}", e.Message.Replace(token, "[redacted]")); }
+            var wait = Interval - TimeSpan.FromTicks(DateTimeOffset.UtcNow.Ticks % Interval.Ticks);
+            try { await Task.Delay(wait, stoppingToken); }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+        }
+    }
+
+    private async Task SendDueAsync(DateOnly month, string token, string? card, HttpClient http, CancellationToken cancellationToken)
+    {
+        var recipients = new List<long>();
+        await using (var cmd = db.CreateCommand("SELECT chat_id FROM reminder_recipients"))
+        await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken))
+            while (await reader.ReadAsync(cancellationToken)) recipients.Add(reader.GetInt64(0));
+
+        foreach (var chatId in recipients)
+        {
+            try { await SendOnceAsync(chatId, month, token, card, http, cancellationToken); }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (Exception e) { logger.LogWarning("Server reminder for a recipient failed: {Error}", e.Message.Replace(token, "[redacted]")); }
+        }
+    }
+
+    private async Task SendOnceAsync(long chatId, DateOnly month, string token, string? card, HttpClient http, CancellationToken cancellationToken)
+    {
+        await using var connection = await db.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using (var lockCommand = new NpgsqlCommand("SELECT pg_try_advisory_xact_lock(hashtextextended('maison_server_reminder:' || $1::text, 0))", connection, transaction))
+        {
+            lockCommand.Parameters.AddWithValue(chatId);
+            if (!(bool)(await lockCommand.ExecuteScalarAsync(cancellationToken))!) return;
+        }
+        await using (var check = new NpgsqlCommand("SELECT EXISTS(SELECT 1 FROM server_reminder_deliveries WHERE chat_id=$1 AND reminder_month=$2)", connection, transaction))
+        {
+            check.Parameters.AddWithValue(chatId); check.Parameters.AddWithValue(month);
+            if ((bool)(await check.ExecuteScalarAsync(cancellationToken))!) return;
+        }
+        using var response = await http.PostAsJsonAsync($"https://api.telegram.org/bot{token}/sendMessage", ServerReminder.Message(chatId, card), cancellationToken);
+        using var result = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+        if (!response.IsSuccessStatusCode || !result.RootElement.TryGetProperty("ok", out var ok) || !ok.GetBoolean())
+        {
+            logger.LogWarning("Telegram rejected a server reminder with HTTP {Status}", (int)response.StatusCode);
+            return;
+        }
+        await using var record = new NpgsqlCommand("INSERT INTO server_reminder_deliveries(chat_id, reminder_month) VALUES ($1,$2)", connection, transaction);
+        record.Parameters.AddWithValue(chatId); record.Parameters.AddWithValue(month);
+        await record.ExecuteNonQueryAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+}

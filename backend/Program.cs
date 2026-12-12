@@ -11,6 +11,7 @@ var connectionString = dbUrl.StartsWith("postgres", StringComparison.OrdinalIgno
 var dataSource = NpgsqlDataSource.Create(connectionString);
 builder.Services.AddSingleton(dataSource);
 builder.Services.AddHostedService<TelegramBot>();
+builder.Services.AddHostedService<ServerReminderService>();
 var app = builder.Build();
 await using (var cmd = dataSource.CreateCommand("""
 CREATE TABLE IF NOT EXISTS orders (id uuid PRIMARY KEY, user_id bigint NOT NULL, title text NOT NULL, client text NOT NULL DEFAULT '', phone text NOT NULL DEFAULT '', order_date date NOT NULL, price numeric(14,2) NOT NULL, cost numeric(14,2) NOT NULL, status text NOT NULL, notes text NOT NULL DEFAULT '');
@@ -19,6 +20,11 @@ CREATE TABLE IF NOT EXISTS payments (id uuid PRIMARY KEY, user_id bigint NOT NUL
 CREATE INDEX IF NOT EXISTS orders_user_idx ON orders(user_id, order_date);
 CREATE INDEX IF NOT EXISTS expenses_user_idx ON expenses(user_id, expense_date);
 CREATE INDEX IF NOT EXISTS payments_user_idx ON payments(user_id, payment_date);
+CREATE TABLE IF NOT EXISTS reminder_recipients (chat_id bigint PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS server_reminder_deliveries (chat_id bigint NOT NULL, reminder_month date NOT NULL, sent_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(chat_id, reminder_month));
+INSERT INTO reminder_recipients(chat_id)
+SELECT user_id FROM orders UNION SELECT user_id FROM expenses UNION SELECT user_id FROM payments
+ON CONFLICT DO NOTHING;
 """)) await cmd.ExecuteNonQueryAsync();
 
 app.UseDefaultFiles();
@@ -29,6 +35,11 @@ app.Use(async (ctx, next) => {
     if (userId is null && app.Environment.IsDevelopment() && builder.Configuration["ALLOW_DEV_AUTH"] == "true") userId = 1;
     if (userId is null) { ctx.Response.StatusCode = 401; await ctx.Response.WriteAsJsonAsync(new { error = "Откройте приложение через Telegram" }); return; }
     ctx.Items["userId"] = userId.Value;
+    if (userId > 0 && !string.IsNullOrEmpty(ctx.Request.Headers["X-Telegram-Init-Data"])) {
+        await using var recipient = dataSource.CreateCommand("INSERT INTO reminder_recipients(chat_id) VALUES ($1) ON CONFLICT DO NOTHING");
+        recipient.Parameters.AddWithValue(userId.Value);
+        await recipient.ExecuteNonQueryAsync(ctx.RequestAborted);
+    }
     await next();
 });
 
@@ -110,7 +121,7 @@ static class TelegramAuth {
     }
 }
 
-class TelegramBot(IConfiguration config, ILogger<TelegramBot> logger) : BackgroundService {
+class TelegramBot(IConfiguration config, NpgsqlDataSource db, ILogger<TelegramBot> logger) : BackgroundService {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
         var token=config["TELEGRAM_BOT_TOKEN"]?.Trim();
         if(string.IsNullOrWhiteSpace(token)) { logger.LogError("Telegram bot disabled: TELEGRAM_BOT_TOKEN is missing in application service variables"); return; }
@@ -135,6 +146,11 @@ class TelegramBot(IConfiguration config, ILogger<TelegramBot> logger) : Backgrou
                     offset=update.GetProperty("update_id").GetInt64()+1;
                     if(!update.TryGetProperty("message",out var message) || !message.TryGetProperty("text",out var text) || !(text.GetString()??"").StartsWith("/start")) continue;
                     var chatId=message.GetProperty("chat").GetProperty("id").GetInt64();
+                    if(message.GetProperty("chat").TryGetProperty("type",out var chatType) && chatType.GetString()=="private") {
+                        await using var recipient=db.CreateCommand("INSERT INTO reminder_recipients(chat_id) VALUES ($1) ON CONFLICT DO NOTHING");
+                        recipient.Parameters.AddWithValue(chatId);
+                        await recipient.ExecuteNonQueryAsync(stoppingToken);
+                    }
                     object payload = url is null
                         ? new { chat_id=chatId, text="Привет! 🌷 Maison Flowers пока настраивается. Попробуйте немного позже." }
                         : new { chat_id=chatId, text="Привет! 🌷\nMaison Flowers поможет вести заказы, расходы и видеть прибыль в одном месте.", reply_markup=new { inline_keyboard=new[] { new[] { new { text="Открыть Maison Flowers", web_app=new { url } } } } } };
