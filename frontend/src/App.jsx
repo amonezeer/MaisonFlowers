@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
+import { AnimatePresence } from 'motion/react'
 import { Flower2, Plus, LayoutGrid, ShoppingBasket, ChartNoAxesCombined, ArrowUpRight, ArrowDownRight, ChevronRight, X, Pencil, Trash2, Wallet, CalendarDays, Check, ArrowLeft } from 'lucide-react'
+import LoadingScreen from './LoadingScreen'
 import './App.css'
 
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}` }
@@ -25,8 +27,10 @@ export default function App() {
   const active=data.orders.filter(o=>!['done','cancelled'].includes(o.status))
   const shown=data.orders.filter(o=>filter==='all'||(filter==='active'&&!['done','cancelled'].includes(o.status))||(filter==='unpaid'&&o.status!=='cancelled'&&Number(o.price)>paid(o.id))||(filter==='done'&&o.status==='done')).sort((a,b)=>a.date.localeCompare(b.date))
   const openOrder = selected && data.orders.find(o=>o.id===selected)
-  if (loading || !introComplete) return <LoadingScreen/>
-  return <div className="app-shell">
+  const showIntro = loading || !introComplete
+  return <>
+    <AnimatePresence>{showIntro && <LoadingScreen key="loading"/>}</AnimatePresence>
+    {!showIntro && <div className="app-shell">
     <header className="header"><div className="brand"><img className="brand-logo" src="/maison-logo.png" alt="Maison Flowers" /></div><div className="header-tag">ваша цветочная мастерская <span>✳</span></div></header>
     <main>
       {error && <div className="error" role="alert">{error}<button onClick={()=>setError('')} aria-label="Закрыть"><X size={16}/></button></div>}
@@ -45,9 +49,9 @@ export default function App() {
     </main>
     <nav className="bottom-nav" aria-label="Разделы">{[['orders',LayoutGrid,'Заказы'],['expenses',ShoppingBasket,'Закупки'],['analytics',ChartNoAxesCombined,'Аналитика']].map(([id,Icon,label])=><button key={id} className={tab===id?'active':''} onClick={()=>{setTab(id);setSelected(null);setError('')}}><Icon size={20}/><span>{label}</span></button>)}</nav>
     {modal && <Modal modal={modal} setModal={setModal} save={save} saving={saving} remove={remove} error={error}/>}
-  </div>
+    </div>}
+  </>
 }
-function LoadingScreen() { return <div className="splash" role="status" aria-live="polite" aria-label="Загружаем Maison Flowers"><div className="splash-content"><div className="splash-emblem"><div className="splash-orbit splash-orbit-outer"/><div className="splash-orbit splash-orbit-inner"/><span className="splash-spark splash-spark-one">✳</span><span className="splash-spark splash-spark-two">✦</span><span className="splash-spark splash-spark-three">✧</span><img src="/maison-logo.png" alt="" className="splash-logo"/></div><div className="splash-caption">ВАША ЦВЕТОЧНАЯ МАСТЕРСКАЯ</div><div className="splash-loading">Готовим всё для вас <span className="splash-dots" aria-hidden="true"><i/><i/><i/></span></div></div></div> }
 function PageHeading({eyebrow,title,text}) { return <div className="page-heading"><span className="eyebrow">{eyebrow}</span><h1>{title}</h1><p>{text}</p></div> }
 function Empty({icon,title,text,action,onClick}) { return <div className="empty"><div className="empty-icon">{icon}</div><h3>{title}</h3><p>{text}</p><button onClick={onClick}><Plus size={16}/>{action}</button></div> }
 function Metric({label,value,detail,icon}) { return <div className="metric"><div className="metric-top"><span>{label}</span>{icon}</div><strong>{value}</strong><small>{detail}</small></div> }
