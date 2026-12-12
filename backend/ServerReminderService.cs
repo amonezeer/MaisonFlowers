@@ -26,9 +26,12 @@ public static class ServerReminder
         return "https://next.privat24.ua/money-transfer/form/" + Uri.EscapeDataString(form);
     }
 
-    public static object Message(long chatId, string? card)
+    public static bool CanPreview(long? administratorId, long? senderId, long chatId, string? chatType) =>
+        administratorId is > 0 && senderId == administratorId && chatId == administratorId && chatType == "private";
+
+    public static object Message(long chatId, string? card, bool preview = false)
     {
-        var text = "🌷 Напоминание: сегодня нужно оплатить сервер Maison Flowers.\n\nСумма: 250 ₴";
+        var text = (preview ? "🧪 Пример напоминания\n\n" : "") + "🌷 Напоминание: сегодня нужно оплатить сервер Maison Flowers.\n\nСумма: 250 ₴";
         var buttons = new List<object[]>();
         if (card is not null)
         {

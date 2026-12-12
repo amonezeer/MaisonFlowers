@@ -14,6 +14,10 @@ Check(ServerReminder.DueMonth(Utc("2026-07-15T07:00:00Z")) == new DateOnly(2026,
 Check(ServerReminder.DueMonth(Utc("2026-07-16T07:00:00Z")) is null, "Reminders must not be sent after the 15th");
 Check(ServerReminder.CardNumber(" 1234-5678 9012 3456 ") == "1234567890123456", "Card normalization");
 Check(ServerReminder.CardNumber("1234<script>567890123456") is null, "Invalid card must be rejected");
+Check(ServerReminder.CanPreview(123, 123, 123, "private"), "Administrator may preview in a private chat");
+Check(!ServerReminder.CanPreview(123, 456, 456, "private"), "Other users cannot preview");
+Check(!ServerReminder.CanPreview(123, 123, -100, "group"), "Preview must not be sent to a group");
+Check(!ServerReminder.CanPreview(null, 123, 123, "private"), "Preview must require configured administrator");
 
 using var message = JsonDocument.Parse(JsonSerializer.Serialize(ServerReminder.Message(123, "1234567890123456")));
 var root = message.RootElement;
@@ -29,4 +33,6 @@ Check(payment.GetProperty("receiver").GetProperty("number").GetString() == "1234
 Check(payment.GetProperty("amount").GetString() == "250" && payment.GetProperty("currency").GetString() == "UAH", "Payment link amount and currency");
 using var noCard = JsonDocument.Parse(JsonSerializer.Serialize(ServerReminder.Message(123, null)));
 Check(!noCard.RootElement.TryGetProperty("reply_markup", out _), "No payment button without a card");
+using var preview = JsonDocument.Parse(JsonSerializer.Serialize(ServerReminder.Message(123, "1234567890123456", preview: true)));
+Check(preview.RootElement.GetProperty("text").GetString()!.Contains("Пример напоминания"), "Preview is clearly identified");
 Console.WriteLine("Server reminder checks passed: schedule, Kyiv DST, card and message buttons.");

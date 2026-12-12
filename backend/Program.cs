@@ -144,9 +144,30 @@ class TelegramBot(IConfiguration config, NpgsqlDataSource db, ILogger<TelegramBo
                 using var json=JsonDocument.Parse(responseBody);
                 foreach(var update in json.RootElement.GetProperty("result").EnumerateArray()) {
                     offset=update.GetProperty("update_id").GetInt64()+1;
-                    if(!update.TryGetProperty("message",out var message) || !message.TryGetProperty("text",out var text) || !(text.GetString()??"").StartsWith("/start")) continue;
-                    var chatId=message.GetProperty("chat").GetProperty("id").GetInt64();
-                    if(message.GetProperty("chat").TryGetProperty("type",out var chatType) && chatType.GetString()=="private") {
+                    if(!update.TryGetProperty("message",out var message) || !message.TryGetProperty("text",out var text)) continue;
+                    var command=(text.GetString()??"").Split(' ',2)[0].Split('@',2)[0];
+                    var chat=message.GetProperty("chat");
+                    var chatId=chat.GetProperty("id").GetInt64();
+                    var chatType=chat.TryGetProperty("type",out var chatTypeValue) ? chatTypeValue.GetString() : null;
+                    if(command=="/oplata") {
+                        long? admin=long.TryParse(config["SERVER_ADMIN_TELEGRAM_ID"],out var adminId) ? adminId : null;
+                        long? sender=message.TryGetProperty("from",out var from) && from.TryGetProperty("id",out var senderId) ? senderId.GetInt64() : null;
+                        if(admin is not > 0 && chatType=="private" && sender is > 0 && sender==chatId) {
+                            using var setup=await http.PostAsJsonAsync(api+"sendMessage",new { chat_id=chatId, text=$"Для включения примера укажите в Railway переменную SERVER_ADMIN_TELEGRAM_ID со значением {chatId}." },stoppingToken);
+                            if(!setup.IsSuccessStatusCode) logger.LogWarning("Telegram preview setup reply failed ({Status})", (int)setup.StatusCode);
+                            continue;
+                        }
+                        if(!ServerReminder.CanPreview(admin,sender,chatId,chatType)) continue;
+                        var card=ServerReminder.CardNumber(config["SERVER_PAYMENT_CARD"]);
+                        object preview=card is null
+                            ? new { chat_id=chatId, text="Не удалось показать напоминание: укажите корректный SERVER_PAYMENT_CARD в настройках Railway." }
+                            : ServerReminder.Message(chatId,card,preview:true);
+                        using var previewResponse=await http.PostAsJsonAsync(api+"sendMessage",preview,stoppingToken);
+                        if(!previewResponse.IsSuccessStatusCode) logger.LogError("Telegram preview sendMessage failed ({Status}): {Details}", (int)previewResponse.StatusCode, SafeTelegramError(await previewResponse.Content.ReadAsStringAsync(stoppingToken)).Replace(token,"[redacted]"));
+                        continue;
+                    }
+                    if(command!="/start") continue;
+                    if(chatType=="private") {
                         await using var recipient=db.CreateCommand("INSERT INTO reminder_recipients(chat_id) VALUES ($1) ON CONFLICT DO NOTHING");
                         recipient.Parameters.AddWithValue(chatId);
                         await recipient.ExecuteNonQueryAsync(stoppingToken);
