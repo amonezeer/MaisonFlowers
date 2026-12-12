@@ -1,5 +1,6 @@
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Npgsql;
 
 public static class ServerReminder
@@ -26,17 +27,33 @@ public static class ServerReminder
         return "https://next.privat24.ua/money-transfer/form/" + Uri.EscapeDataString(form);
     }
 
+    public static string? PaymentAppUrl(string? value)
+    {
+        if (!Uri.TryCreate(value?.Trim(), UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps ||
+            !uri.IsDefaultPort || !string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Fragment) ||
+            !new[] { "privat24.ua", "www.privat24.ua", "next.privat24.ua" }.Contains(uri.Host, StringComparer.OrdinalIgnoreCase) ||
+            !Regex.IsMatch(uri.AbsolutePath, @"^/send/[a-zA-Z0-9_-]+/?$")) return null;
+        // The app's universal link is registered on www.privat24.ua, not next.privat24.ua.
+        return new UriBuilder(uri) { Host = "www.privat24.ua" }.Uri.AbsoluteUri;
+    }
+
     public static bool CanPreview(long? administratorId, long? senderId, long chatId, string? chatType) =>
         administratorId is > 0 && senderId == administratorId && chatId == administratorId && chatType == "private";
 
-    public static object Message(long chatId, string? card, bool preview = false)
+    public static object Message(long chatId, string? card, bool preview = false, string? appUrl = null)
     {
         var text = (preview ? "🧪 Пример напоминания\n\n" : "") + "🌷 Напоминание: сегодня нужно оплатить сервер Maison Flowers.\n\nСумма: 250 ₴";
         var buttons = new List<object[]>();
         if (card is not null)
         {
             text += $"\nКарта получателя: {card}";
-            buttons.Add([new { text = "Оплатить 250 ₴", url = PaymentUrl(card) }]);
+            var appLink = PaymentAppUrl(appUrl);
+            if (appLink is not null)
+            {
+                text += "\nВ приложении может понадобиться ввести сумму вручную. Перед оплатой проверьте получателя.";
+                buttons.Add([new { text = "Открыть в Приват24", url = appLink }]);
+            }
+            buttons.Add([new { text = appLink is null ? "Оплатить 250 ₴" : "Оплатить 250 ₴ на сайте", url = PaymentUrl(card) }]);
             buttons.Add([new { text = "Скопировать номер карты", copy_text = new { text = card } }]);
         }
         return buttons.Count == 0 ? new { chat_id = chatId, text } : new { chat_id = chatId, text, reply_markup = new { inline_keyboard = buttons } };
@@ -53,13 +70,16 @@ class ServerReminderService(IConfiguration config, NpgsqlDataSource db, ILogger<
         if (string.IsNullOrWhiteSpace(token)) { logger.LogWarning("Server reminders disabled: TELEGRAM_BOT_TOKEN is missing"); return; }
         var card = ServerReminder.CardNumber(config["SERVER_PAYMENT_CARD"]);
         if (card is null) { logger.LogWarning("Server reminders disabled: SERVER_PAYMENT_CARD is missing or invalid"); return; }
+        var appUrl = config["SERVER_PAYMENT_APP_URL"];
+        if (!string.IsNullOrWhiteSpace(appUrl) && ServerReminder.PaymentAppUrl(appUrl) is null)
+            logger.LogWarning("SERVER_PAYMENT_APP_URL is invalid; the app button is disabled");
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
                 if (ServerReminder.DueMonth(DateTimeOffset.UtcNow) is { } month)
-                    await SendDueAsync(month, token, card, http, stoppingToken);
+                    await SendDueAsync(month, token, card, appUrl, http, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception e) { logger.LogError("Server reminder failed: {Error}", e.Message.Replace(token, "[redacted]")); }
@@ -69,7 +89,7 @@ class ServerReminderService(IConfiguration config, NpgsqlDataSource db, ILogger<
         }
     }
 
-    private async Task SendDueAsync(DateOnly month, string token, string? card, HttpClient http, CancellationToken cancellationToken)
+    private async Task SendDueAsync(DateOnly month, string token, string? card, string? appUrl, HttpClient http, CancellationToken cancellationToken)
     {
         var recipients = new List<long>();
         await using (var cmd = db.CreateCommand("SELECT chat_id FROM reminder_recipients"))
@@ -78,13 +98,13 @@ class ServerReminderService(IConfiguration config, NpgsqlDataSource db, ILogger<
 
         foreach (var chatId in recipients)
         {
-            try { await SendOnceAsync(chatId, month, token, card, http, cancellationToken); }
+            try { await SendOnceAsync(chatId, month, token, card, appUrl, http, cancellationToken); }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception e) { logger.LogWarning("Server reminder for a recipient failed: {Error}", e.Message.Replace(token, "[redacted]")); }
         }
     }
 
-    private async Task SendOnceAsync(long chatId, DateOnly month, string token, string? card, HttpClient http, CancellationToken cancellationToken)
+    private async Task SendOnceAsync(long chatId, DateOnly month, string token, string? card, string? appUrl, HttpClient http, CancellationToken cancellationToken)
     {
         await using var connection = await db.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -98,7 +118,7 @@ class ServerReminderService(IConfiguration config, NpgsqlDataSource db, ILogger<
             check.Parameters.AddWithValue(chatId); check.Parameters.AddWithValue(month);
             if ((bool)(await check.ExecuteScalarAsync(cancellationToken))!) return;
         }
-        using var response = await http.PostAsJsonAsync($"https://api.telegram.org/bot{token}/sendMessage", ServerReminder.Message(chatId, card), cancellationToken);
+        using var response = await http.PostAsJsonAsync($"https://api.telegram.org/bot{token}/sendMessage", ServerReminder.Message(chatId, card, appUrl: appUrl), cancellationToken);
         using var result = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
         if (!response.IsSuccessStatusCode || !result.RootElement.TryGetProperty("ok", out var ok) || !ok.GetBoolean())
         {

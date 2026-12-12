@@ -161,7 +161,7 @@ class TelegramBot(IConfiguration config, NpgsqlDataSource db, ILogger<TelegramBo
                         var card=ServerReminder.CardNumber(config["SERVER_PAYMENT_CARD"]);
                         object preview=card is null
                             ? new { chat_id=chatId, text="Не удалось показать напоминание: укажите корректный SERVER_PAYMENT_CARD в настройках Railway." }
-                            : ServerReminder.Message(chatId,card,preview:true);
+                            : ServerReminder.Message(chatId,card,preview:true,appUrl:config["SERVER_PAYMENT_APP_URL"]);
                         using var previewResponse=await http.PostAsJsonAsync(api+"sendMessage",preview,stoppingToken);
                         if(!previewResponse.IsSuccessStatusCode) logger.LogError("Telegram preview sendMessage failed ({Status}): {Details}", (int)previewResponse.StatusCode, SafeTelegramError(await previewResponse.Content.ReadAsStringAsync(stoppingToken)).Replace(token,"[redacted]"));
                         continue;

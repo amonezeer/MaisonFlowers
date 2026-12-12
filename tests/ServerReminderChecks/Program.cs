@@ -18,6 +18,11 @@ Check(ServerReminder.CanPreview(123, 123, 123, "private"), "Administrator may pr
 Check(!ServerReminder.CanPreview(123, 456, 456, "private"), "Other users cannot preview");
 Check(!ServerReminder.CanPreview(123, 123, -100, "group"), "Preview must not be sent to a group");
 Check(!ServerReminder.CanPreview(null, 123, 123, "private"), "Preview must require configured administrator");
+Check(ServerReminder.PaymentAppUrl("https://next.privat24.ua/send/test123") == "https://www.privat24.ua/send/test123", "Bank card link uses the app-associated domain");
+Check(ServerReminder.PaymentAppUrl("https://evil.example/send/test123") is null, "Reject non-bank links");
+Check(ServerReminder.PaymentAppUrl("https://www.privat24.ua.evil.example/send/test123") is null, "Reject misleading host names");
+Check(ServerReminder.PaymentAppUrl("http://www.privat24.ua/send/test123") is null, "Reject insecure links");
+Check(ServerReminder.PaymentAppUrl("https://www.privat24.ua/other/test123") is null, "Reject unsupported paths");
 
 using var message = JsonDocument.Parse(JsonSerializer.Serialize(ServerReminder.Message(123, "1234567890123456")));
 var root = message.RootElement;
@@ -35,4 +40,10 @@ using var noCard = JsonDocument.Parse(JsonSerializer.Serialize(ServerReminder.Me
 Check(!noCard.RootElement.TryGetProperty("reply_markup", out _), "No payment button without a card");
 using var preview = JsonDocument.Parse(JsonSerializer.Serialize(ServerReminder.Message(123, "1234567890123456", preview: true)));
 Check(preview.RootElement.GetProperty("text").GetString()!.Contains("Пример напоминания"), "Preview is clearly identified");
+using var appPreview = JsonDocument.Parse(JsonSerializer.Serialize(ServerReminder.Message(123, "1234567890123456", preview: true, appUrl: "https://privat24.ua/send/test123")));
+var appButtons = appPreview.RootElement.GetProperty("reply_markup").GetProperty("inline_keyboard");
+Check(appButtons.GetArrayLength() == 3, "App button is added while keeping the website and copy buttons");
+Check(appButtons[0][0].GetProperty("url").GetString() == "https://www.privat24.ua/send/test123", "App button uses the bank link");
+Check(appButtons[1][0].GetProperty("url").GetString() == ServerReminder.PaymentUrl("1234567890123456"), "Website payment stays available");
+Check(appPreview.RootElement.GetProperty("text").GetString()!.Contains("ввести сумму вручную"), "Explain that app amount may need entry");
 Console.WriteLine("Server reminder checks passed: schedule, Kyiv DST, card and message buttons.");
