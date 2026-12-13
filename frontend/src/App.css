@@ -192,3 +192,14 @@ main { padding: 30px; }
 @media(prefers-reduced-motion:reduce) {
   .add-button, .submit, .order-card, .expense-card { transition: none; }
 }
+
+.showcase-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.bouquet-card { overflow: hidden; padding: 0; border: 1px solid var(--border); border-radius: 15px; background: var(--surface); color: var(--text); text-align: left; }
+.bouquet-card:hover { border-color: #708971; background: #27352a; }
+.bouquet-card img { display: block; width: 100%; aspect-ratio: 1 / 1; object-fit: cover; background: #354a37; }
+.bouquet-card span { display: grid; gap: 7px; padding: 14px; }
+.bouquet-card strong { font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+.bouquet-card b { font-size: 13px; color: #d2e4c9; }
+.bouquet-detail-photo { display: block; width: 100%; max-height: 400px; object-fit: cover; aspect-ratio: 4 / 3; margin-bottom: 20px; border-radius: 16px; background: #354a37; }
+.photo-preview { display: block; width: 100%; max-height: 230px; object-fit: contain; margin: 0 0 16px; border-radius: 12px; background: #1a251c; }
+@media(max-width: 360px) { .bottom-nav { gap: 0; padding-left: 6px; padding-right: 6px; } .bottom-nav button { font-size: 10px; } }

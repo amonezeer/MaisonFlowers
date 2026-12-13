@@ -44,6 +44,8 @@ status, order = call("/api/orders", "POST", {"title": "Smoke test", "date": "202
 assert status == 200
 order_id = order["id"]
 expense_id = None
+bouquet_id = None
+sold_order_id = None
 try:
     assert call("/api/orders", "POST", {"title": "Invalid", "date": "2026-12-10", "price": -1, "cost": 0, "status": "done"}, owner)[0] == 400
     assert call("/api/payments", "POST", {"orderId": order_id, "amount": 2000, "date": "2026-12-10"}, other)[0] == 404
@@ -58,8 +60,32 @@ try:
     assert any(e["id"] == expense_id for e in data["expenses"])
     assert all(o["id"] != order_id for o in call("/api/data", identity=other)[1]["orders"])
     assert call(f"/api/orders/{order_id}", "DELETE", identity=other)[0] == 404
+    bouquet = {"title": "Showcase smoke test", "price": 5000, "cost": 2400, "photo": "data:image/jpeg;base64,/9j/2Q=="}
+    assert call("/api/showcase", "POST", {**bouquet, "photo": "bad"}, owner)[0] == 400
+    assert call("/api/showcase", "POST", {**bouquet, "price": 0.001}, owner)[0] == 400
+    status, created = call("/api/showcase", "POST", bouquet, owner)
+    assert status == 200
+    bouquet_id = created["id"]
+    assert any(b["id"] == bouquet_id for b in call("/api/data", identity=owner)[1]["showcase"])
+    assert all(b["id"] != bouquet_id for b in call("/api/data", identity=other)[1]["showcase"])
+    assert call("/api/showcase", "POST", {**bouquet, "id": bouquet_id}, other)[0] == 404
+    assert call(f"/api/showcase/{bouquet_id}/sell", "POST", {"date": "2026-12-10"}, other)[0] == 404
+    assert call(f"/api/showcase/{bouquet_id}/sell", "POST", {"date": "2026-12-10"}, owner)[0] == 204
+    assert call(f"/api/showcase/{bouquet_id}/sell", "POST", {"date": "2026-12-10"}, owner)[0] == 404
+    result = call("/api/data", identity=owner)[1]
+    assert all(b["id"] != bouquet_id for b in result["showcase"])
+    sold = [o for o in result["orders"] if o["title"] == bouquet["title"]]
+    assert len(sold) == 1
+    sold_order_id = sold[0]["id"]
+    assert sold[0]["status"] == "done" and sold[0]["date"] == "2026-12-10"
+    assert sold[0]["price"] == 5000 and sold[0]["cost"] == 2400
+    assert sum(p["amount"] for p in result["payments"] if p["orderId"] == sold_order_id) == 5000
     print("API smoke test passed: authentication, isolation, validation, orders, payments, expenses")
 finally:
     call(f"/api/orders/{order_id}", "DELETE", identity=owner)
+    if bouquet_id:
+        call(f"/api/showcase/{bouquet_id}", "DELETE", identity=owner)
+    if sold_order_id:
+        call(f"/api/orders/{sold_order_id}", "DELETE", identity=owner)
     if expense_id:
         call(f"/api/expenses/{expense_id}", "DELETE", identity=owner)

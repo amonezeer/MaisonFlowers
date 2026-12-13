@@ -17,6 +17,8 @@ var app = builder.Build();
 await using (var cmd = dataSource.CreateCommand("""
 CREATE TABLE IF NOT EXISTS orders (id uuid PRIMARY KEY, user_id bigint NOT NULL, title text NOT NULL, client text NOT NULL DEFAULT '', phone text NOT NULL DEFAULT '', order_date date NOT NULL, price numeric(14,2) NOT NULL, cost numeric(14,2) NOT NULL, status text NOT NULL, notes text NOT NULL DEFAULT '');
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_time time;
+CREATE TABLE IF NOT EXISTS showcase (id uuid PRIMARY KEY, user_id bigint NOT NULL, title text NOT NULL, price numeric(14,2) NOT NULL, cost numeric(14,2) NOT NULL, photo text NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS showcase_user_idx ON showcase(user_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS expenses (id uuid PRIMARY KEY, user_id bigint NOT NULL, title text NOT NULL, category text NOT NULL, amount numeric(14,2) NOT NULL, expense_date date NOT NULL, kind text NOT NULL, notes text NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS payments (id uuid PRIMARY KEY, user_id bigint NOT NULL, order_id uuid NOT NULL REFERENCES orders(id) ON DELETE CASCADE, amount numeric(14,2) NOT NULL, payment_date date NOT NULL);
 CREATE INDEX IF NOT EXISTS orders_user_idx ON orders(user_id, order_date);
@@ -50,7 +52,7 @@ app.Use(async (ctx, next) => {
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapGet("/api/data", async (HttpContext ctx, NpgsqlDataSource db) => {
     var uid = (long)ctx.Items["userId"]!;
-    var orders = new List<object>(); var expenses = new List<object>(); var payments = new List<object>();
+    var orders = new List<object>(); var expenses = new List<object>(); var payments = new List<object>(); var showcase = new List<object>();
     await using (var c = db.CreateCommand("SELECT id,title,client,phone,order_date,price,cost,status,notes,delivery_time FROM orders WHERE user_id=$1 ORDER BY order_date DESC")) {
         c.Parameters.AddWithValue(uid); await using var r = await c.ExecuteReaderAsync();
         while (await r.ReadAsync()) orders.Add(new { id=r.GetGuid(0), title=r.GetString(1), client=r.GetString(2), phone=r.GetString(3), date=r.GetFieldValue<DateOnly>(4), price=r.GetDecimal(5), cost=r.GetDecimal(6), status=r.GetString(7), notes=r.GetString(8), time=r.IsDBNull(9) ? null : r.GetFieldValue<TimeOnly>(9).ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture) });
@@ -63,7 +65,33 @@ app.MapGet("/api/data", async (HttpContext ctx, NpgsqlDataSource db) => {
         c.Parameters.AddWithValue(uid); await using var r = await c.ExecuteReaderAsync();
         while (await r.ReadAsync()) payments.Add(new { id=r.GetGuid(0), orderId=r.GetGuid(1), amount=r.GetDecimal(2), date=r.GetFieldValue<DateOnly>(3) });
     }
-    return Results.Ok(new { orders, expenses, payments });
+    await using (var c = db.CreateCommand("SELECT id,title,price,cost,photo FROM showcase WHERE user_id=$1 ORDER BY created_at DESC")) {
+        c.Parameters.AddWithValue(uid); await using var r = await c.ExecuteReaderAsync();
+        while (await r.ReadAsync()) showcase.Add(new { id=r.GetGuid(0), title=r.GetString(1), price=r.GetDecimal(2), cost=r.GetDecimal(3), photo=r.GetString(4) });
+    }
+    return Results.Ok(new { orders, expenses, payments, showcase });
+});
+app.MapPost("/api/showcase", async (ShowcaseInput x, HttpContext ctx, NpgsqlDataSource db) => {
+    if (string.IsNullOrWhiteSpace(x.Title) || x.Title.Length > 200 || x.Price < 0.01m || x.Price > 100000000 || x.Cost < 0 || x.Cost > 100000000 || decimal.Round(x.Price,2) != x.Price || decimal.Round(x.Cost,2) != x.Cost || !ValidPhoto(x.Photo)) return Results.BadRequest(new { error="Проверьте название, цену, себестоимость и фотографию букета" });
+    var id=x.Id ?? Guid.NewGuid();
+    var sql=x.Id is null
+        ? "INSERT INTO showcase(id,user_id,title,price,cost,photo) VALUES($1,$2,$3,$4,$5,$6)"
+        : "UPDATE showcase SET title=$3,price=$4,cost=$5,photo=$6 WHERE id=$1 AND user_id=$2";
+    await using var c=db.CreateCommand(sql);
+    c.Parameters.AddWithValue(id); c.Parameters.AddWithValue((long)ctx.Items["userId"]!); c.Parameters.AddWithValue(x.Title.Trim()); c.Parameters.AddWithValue(x.Price); c.Parameters.AddWithValue(x.Cost); c.Parameters.AddWithValue(x.Photo);
+    return await c.ExecuteNonQueryAsync()==1 ? Results.Ok(new { id }) : Results.NotFound();
+});
+app.MapPost("/api/showcase/{id:guid}/sell", async (Guid id, SaleInput x, HttpContext ctx, NpgsqlDataSource db) => {
+    if (x.Date == default) return Results.BadRequest(new { error="Проверьте дату продажи" });
+    await using var c=db.CreateCommand("""
+WITH sold AS (DELETE FROM showcase WHERE id=$1 AND user_id=$2 RETURNING title,price,cost),
+new_order AS (INSERT INTO orders(id,user_id,title,order_date,price,cost,status,notes)
+    SELECT $3,$2,title,$4,price,cost,'done','Продажа с витрины' FROM sold RETURNING id,price)
+INSERT INTO payments(id,user_id,order_id,amount,payment_date)
+SELECT $5,$2,id,price,$4 FROM new_order
+""");
+    c.Parameters.AddWithValue(id); c.Parameters.AddWithValue((long)ctx.Items["userId"]!); c.Parameters.AddWithValue(Guid.NewGuid()); c.Parameters.AddWithValue(x.Date); c.Parameters.AddWithValue(Guid.NewGuid());
+    return await c.ExecuteNonQueryAsync()==1 ? Results.NoContent() : Results.NotFound();
 });
 app.MapPost("/api/orders", async (OrderInput x, HttpContext ctx, NpgsqlDataSource db) => {
     if (string.IsNullOrWhiteSpace(x.Title) || x.Title.Length > 200 || x.Price < 0 || x.Cost < 0 || x.Price > 100000000 || x.Cost > 100000000 || x.Date == default || !new[]{"new","work","ready","done","cancelled"}.Contains(x.Status) || (x.Client?.Length ?? 0)>200 || (x.Phone?.Length ?? 0)>100 || (x.Notes?.Length ?? 0)>2000) return Results.BadRequest(new { error="Проверьте данные заказа" });
@@ -94,7 +122,7 @@ app.MapPost("/api/payments", async (PaymentInput x, HttpContext ctx, NpgsqlDataS
     return await c.ExecuteNonQueryAsync()==1 ? Results.Ok(new { id }) : Results.NotFound();
 });
 app.MapDelete("/api/{kind}/{id:guid}", async (string kind, Guid id, HttpContext ctx, NpgsqlDataSource db) => {
-    var table=kind switch { "orders"=>"orders", "expenses"=>"expenses", "payments"=>"payments", _=>null };
+    var table=kind switch { "orders"=>"orders", "expenses"=>"expenses", "payments"=>"payments", "showcase"=>"showcase", _=>null };
     if(table is null) return Results.NotFound();
     await using var c=db.CreateCommand($"DELETE FROM {table} WHERE id=$1 AND user_id=$2"); c.Parameters.AddWithValue(id); c.Parameters.AddWithValue((long)ctx.Items["userId"]!);
     return await c.ExecuteNonQueryAsync()==1 ? Results.NoContent() : Results.NotFound();
@@ -106,6 +134,15 @@ static string FromUrl(string url) {
     var uri=new Uri(url); var user=uri.UserInfo.Split(':',2); var b=new NpgsqlConnectionStringBuilder { Host=uri.Host, Port=uri.Port, Database=uri.AbsolutePath.TrimStart('/'), Username=Uri.UnescapeDataString(user[0]), Password=user.Length>1 ? Uri.UnescapeDataString(user[1]) : "" };
     return b.ConnectionString;
 }
+static bool ValidPhoto(string? photo) {
+    if (string.IsNullOrEmpty(photo) || photo.Length > 2_000_000) return false;
+    const string prefix = "data:image/jpeg;base64,";
+    if (!photo.StartsWith(prefix, StringComparison.Ordinal)) return false;
+    try { var bytes=Convert.FromBase64String(photo[prefix.Length..]); return bytes.Length >= 3 && bytes[0]==0xff && bytes[1]==0xd8 && bytes[2]==0xff; }
+    catch (FormatException) { return false; }
+}
+record ShowcaseInput(Guid? Id, string Title, decimal Price, decimal Cost, string Photo);
+record SaleInput(DateOnly Date);
 record OrderInput(Guid? Id, string Title, string? Client, string? Phone, DateOnly Date, decimal Price, decimal Cost, string Status, string? Notes, TimeOnly? Time);
 record ExpenseInput(Guid? Id, string Title, string Category, decimal Amount, DateOnly Date, string Kind, string? Notes);
 record PaymentInput(Guid OrderId, decimal Amount, DateOnly Date);
