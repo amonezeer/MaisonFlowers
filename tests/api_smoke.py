@@ -40,7 +40,7 @@ owner, other = auth(987654321), auth(987654322)
 assert call("/api/data")[0] == 401, "Production must reject missing Telegram authentication even with ALLOW_DEV_AUTH"
 assert call("/api/data", identity=auth(987654321, 90000))[0] == 401, "Expired authentication must be rejected"
 assert call("/api/data", identity=owner + "x")[0] == 401, "Modified authentication must be rejected"
-status, order = call("/api/orders", "POST", {"title": "Smoke test", "date": "2026-12-10", "price": 5000, "cost": 2400, "status": "done"}, owner)
+status, order = call("/api/orders", "POST", {"title": "Smoke test", "date": "2026-12-10", "time": "15:30", "price": 5000, "cost": 2400, "status": "done"}, owner)
 assert status == 200
 order_id = order["id"]
 expense_id = None
@@ -53,6 +53,7 @@ try:
     expense_id = expense["id"]
     status, data = call("/api/data", identity=owner)
     assert status == 200 and any(o["id"] == order_id for o in data["orders"])
+    assert next(o for o in data["orders"] if o["id"] == order_id)["time"] == "15:30", "Delivery time should survive saving"
     assert any(p["orderId"] == order_id and p["amount"] == 2000 for p in data["payments"])
     assert any(e["id"] == expense_id for e in data["expenses"])
     assert all(o["id"] != order_id for o in call("/api/data", identity=other)[1]["orders"])
