@@ -155,9 +155,9 @@ main { padding: 30px; }
 .field input:focus, .field select:focus, .field textarea:focus { border-color: #c5ddb7; outline: 2px solid #9ebd9450; outline-offset: 1px; }
 .field input::placeholder, .field textarea::placeholder { color: #b2c2af; opacity: 1; }
 .field textarea { min-height: 88px; resize: vertical; }
-.field input[type='date'] { -webkit-appearance: none; appearance: none; }
-.field input[type='date']::-webkit-date-and-time-value { min-width: 0; text-align: left; }
-.field input[type='date']::-webkit-datetime-edit { padding: 0; }
+.field input[type='date'], .field input[type='time'] { -webkit-appearance: none; appearance: none; }
+.field input[type='date']::-webkit-date-and-time-value, .field input[type='time']::-webkit-date-and-time-value { min-width: 0; text-align: left; }
+.field input[type='date']::-webkit-datetime-edit, .field input[type='time']::-webkit-datetime-edit { padding: 0; }
 .form-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
 .field-hint, .form-description { margin: -4px 0 16px; color: #bdcbb9; font-size: 12px; line-height: 1.55; }
 .form-description { margin: 0 0 18px; }
