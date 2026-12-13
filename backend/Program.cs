@@ -12,9 +12,11 @@ var dataSource = NpgsqlDataSource.Create(connectionString);
 builder.Services.AddSingleton(dataSource);
 builder.Services.AddHostedService<TelegramBot>();
 builder.Services.AddHostedService<ServerReminderService>();
+builder.Services.AddHostedService<OrderReminderService>();
 var app = builder.Build();
 await using (var cmd = dataSource.CreateCommand("""
 CREATE TABLE IF NOT EXISTS orders (id uuid PRIMARY KEY, user_id bigint NOT NULL, title text NOT NULL, client text NOT NULL DEFAULT '', phone text NOT NULL DEFAULT '', order_date date NOT NULL, price numeric(14,2) NOT NULL, cost numeric(14,2) NOT NULL, status text NOT NULL, notes text NOT NULL DEFAULT '');
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_time time;
 CREATE TABLE IF NOT EXISTS expenses (id uuid PRIMARY KEY, user_id bigint NOT NULL, title text NOT NULL, category text NOT NULL, amount numeric(14,2) NOT NULL, expense_date date NOT NULL, kind text NOT NULL, notes text NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS payments (id uuid PRIMARY KEY, user_id bigint NOT NULL, order_id uuid NOT NULL REFERENCES orders(id) ON DELETE CASCADE, amount numeric(14,2) NOT NULL, payment_date date NOT NULL);
 CREATE INDEX IF NOT EXISTS orders_user_idx ON orders(user_id, order_date);
@@ -22,6 +24,8 @@ CREATE INDEX IF NOT EXISTS expenses_user_idx ON expenses(user_id, expense_date);
 CREATE INDEX IF NOT EXISTS payments_user_idx ON payments(user_id, payment_date);
 CREATE TABLE IF NOT EXISTS reminder_recipients (chat_id bigint PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS server_reminder_deliveries (chat_id bigint NOT NULL, reminder_month date NOT NULL, sent_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(chat_id, reminder_month));
+CREATE TABLE IF NOT EXISTS order_reminder_deliveries (order_id uuid NOT NULL REFERENCES orders(id) ON DELETE CASCADE, delivery_at timestamptz NOT NULL, sent_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(order_id, delivery_at));
+CREATE INDEX IF NOT EXISTS orders_reminder_idx ON orders(order_date) WHERE delivery_time IS NOT NULL AND status IN ('new', 'work', 'ready');
 INSERT INTO reminder_recipients(chat_id)
 SELECT user_id FROM orders UNION SELECT user_id FROM expenses UNION SELECT user_id FROM payments
 ON CONFLICT DO NOTHING;
@@ -47,9 +51,9 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapGet("/api/data", async (HttpContext ctx, NpgsqlDataSource db) => {
     var uid = (long)ctx.Items["userId"]!;
     var orders = new List<object>(); var expenses = new List<object>(); var payments = new List<object>();
-    await using (var c = db.CreateCommand("SELECT id,title,client,phone,order_date,price,cost,status,notes FROM orders WHERE user_id=$1 ORDER BY order_date DESC")) {
+    await using (var c = db.CreateCommand("SELECT id,title,client,phone,order_date,price,cost,status,notes,delivery_time FROM orders WHERE user_id=$1 ORDER BY order_date DESC")) {
         c.Parameters.AddWithValue(uid); await using var r = await c.ExecuteReaderAsync();
-        while (await r.ReadAsync()) orders.Add(new { id=r.GetGuid(0), title=r.GetString(1), client=r.GetString(2), phone=r.GetString(3), date=r.GetFieldValue<DateOnly>(4), price=r.GetDecimal(5), cost=r.GetDecimal(6), status=r.GetString(7), notes=r.GetString(8) });
+        while (await r.ReadAsync()) orders.Add(new { id=r.GetGuid(0), title=r.GetString(1), client=r.GetString(2), phone=r.GetString(3), date=r.GetFieldValue<DateOnly>(4), price=r.GetDecimal(5), cost=r.GetDecimal(6), status=r.GetString(7), notes=r.GetString(8), time=r.IsDBNull(9) ? null : r.GetFieldValue<TimeOnly>(9).ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture) });
     }
     await using (var c = db.CreateCommand("SELECT id,title,category,amount,expense_date,kind,notes FROM expenses WHERE user_id=$1 ORDER BY expense_date DESC")) {
         c.Parameters.AddWithValue(uid); await using var r = await c.ExecuteReaderAsync();
@@ -63,12 +67,14 @@ app.MapGet("/api/data", async (HttpContext ctx, NpgsqlDataSource db) => {
 });
 app.MapPost("/api/orders", async (OrderInput x, HttpContext ctx, NpgsqlDataSource db) => {
     if (string.IsNullOrWhiteSpace(x.Title) || x.Title.Length > 200 || x.Price < 0 || x.Cost < 0 || x.Price > 100000000 || x.Cost > 100000000 || x.Date == default || !new[]{"new","work","ready","done","cancelled"}.Contains(x.Status) || (x.Client?.Length ?? 0)>200 || (x.Phone?.Length ?? 0)>100 || (x.Notes?.Length ?? 0)>2000) return Results.BadRequest(new { error="Проверьте данные заказа" });
+    if (x.Time is { } orderTime && (orderTime.Ticks % TimeSpan.TicksPerMinute != 0 || OrderReminder.DeliveryUtc(x.Date, orderTime) is null)) return Results.BadRequest(new { error="Проверьте время выдачи по Киеву" });
     var id = x.Id ?? Guid.NewGuid();
     await using var c = db.CreateCommand("""
-INSERT INTO orders(id,user_id,title,client,phone,order_date,price,cost,status,notes) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-ON CONFLICT(id) DO UPDATE SET title=EXCLUDED.title,client=EXCLUDED.client,phone=EXCLUDED.phone,order_date=EXCLUDED.order_date,price=EXCLUDED.price,cost=EXCLUDED.cost,status=EXCLUDED.status,notes=EXCLUDED.notes WHERE orders.user_id=EXCLUDED.user_id
+INSERT INTO orders(id,user_id,title,client,phone,order_date,price,cost,status,notes,delivery_time) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+ON CONFLICT(id) DO UPDATE SET title=EXCLUDED.title,client=EXCLUDED.client,phone=EXCLUDED.phone,order_date=EXCLUDED.order_date,price=EXCLUDED.price,cost=EXCLUDED.cost,status=EXCLUDED.status,notes=EXCLUDED.notes,delivery_time=EXCLUDED.delivery_time WHERE orders.user_id=EXCLUDED.user_id
 """);
     c.Parameters.AddWithValue(id); c.Parameters.AddWithValue((long)ctx.Items["userId"]!); c.Parameters.AddWithValue(x.Title.Trim()); c.Parameters.AddWithValue(x.Client?.Trim() ?? ""); c.Parameters.AddWithValue(x.Phone?.Trim() ?? ""); c.Parameters.AddWithValue(x.Date); c.Parameters.AddWithValue(x.Price); c.Parameters.AddWithValue(x.Cost); c.Parameters.AddWithValue(x.Status); c.Parameters.AddWithValue(x.Notes?.Trim() ?? "");
+    c.Parameters.Add(new NpgsqlParameter { NpgsqlDbType=NpgsqlTypes.NpgsqlDbType.Time, Value=x.Time is { } time ? time : DBNull.Value });
     return await c.ExecuteNonQueryAsync() == 1 ? Results.Ok(new { id }) : Results.NotFound();
 });
 app.MapPost("/api/expenses", async (ExpenseInput x, HttpContext ctx, NpgsqlDataSource db) => {
@@ -100,7 +106,7 @@ static string FromUrl(string url) {
     var uri=new Uri(url); var user=uri.UserInfo.Split(':',2); var b=new NpgsqlConnectionStringBuilder { Host=uri.Host, Port=uri.Port, Database=uri.AbsolutePath.TrimStart('/'), Username=Uri.UnescapeDataString(user[0]), Password=user.Length>1 ? Uri.UnescapeDataString(user[1]) : "" };
     return b.ConnectionString;
 }
-record OrderInput(Guid? Id, string Title, string? Client, string? Phone, DateOnly Date, decimal Price, decimal Cost, string Status, string? Notes);
+record OrderInput(Guid? Id, string Title, string? Client, string? Phone, DateOnly Date, decimal Price, decimal Cost, string Status, string? Notes, TimeOnly? Time);
 record ExpenseInput(Guid? Id, string Title, string Category, decimal Amount, DateOnly Date, string Kind, string? Notes);
 record PaymentInput(Guid OrderId, decimal Amount, DateOnly Date);
 
