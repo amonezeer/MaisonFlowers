@@ -19,13 +19,6 @@ public static class ServerReminder
         return digits.Length is >= 13 and <= 19 && input.All(c => c is >= '0' and <= '9' || c is ' ' or '-') ? digits : null;
     }
 
-    public static string? PaymentUrl(string? card)
-    {
-        if (card is null) return null;
-        var form = JsonSerializer.Serialize(new { form = new { receiver = new { source = "manual", number = card }, amount = "250", currency = "UAH" } });
-        return "https://next.privat24.ua/money-transfer/form/" + Uri.EscapeDataString(form);
-    }
-
     public static bool CanPreview(long? administratorId, long? senderId, long chatId, string? chatType) =>
         administratorId is > 0 && senderId == administratorId && chatId == administratorId && chatType == "private";
 
@@ -35,8 +28,8 @@ public static class ServerReminder
         var buttons = new List<object[]>();
         if (card is not null)
         {
-            text += $"\nКарта получателя: {card}";
-            buttons.Add([new { text = "Оплатить 250 ₴", url = PaymentUrl(card) }]);
+            text += $"\nКарта получателя (А-Банк): {card}\n\nСкопируйте номер карты и укажите сумму 250 ₴ в Приват24.";
+            buttons.Add([new { text = "Открыть Приват24", url = "https://www.privat24.ua/rd/sendmoney" }]);
             buttons.Add([new { text = "Скопировать номер карты", copy_text = new { text = card } }]);
         }
         return buttons.Count == 0 ? new { chat_id = chatId, text } : new { chat_id = chatId, text, reply_markup = new { inline_keyboard = buttons } };
