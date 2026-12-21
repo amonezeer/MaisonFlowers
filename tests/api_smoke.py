@@ -55,11 +55,34 @@ try:
     expense_id = expense["id"]
     status, data = call("/api/data", identity=owner)
     assert status == 200 and any(o["id"] == order_id for o in data["orders"])
-    assert next(o for o in data["orders"] if o["id"] == order_id)["time"] == "15:30", "Delivery time should survive saving"
+    saved_order = next(o for o in data["orders"] if o["id"] == order_id)
+    assert saved_order["time"] == "15:30", "Delivery time should survive saving"
+    assert saved_order["price"] == saved_order["basePrice"] == 5000
+    assert not saved_order["packaging"] and saved_order["deliveryMethod"] is None
     assert any(p["orderId"] == order_id and p["amount"] == 2000 for p in data["payments"])
     assert any(e["id"] == expense_id for e in data["expenses"])
     assert all(o["id"] != order_id for o in call("/api/data", identity=other)[1]["orders"])
     assert call(f"/api/orders/{order_id}", "DELETE", identity=other)[0] == 404
+
+    taxi_order = {**saved_order, "packaging": True, "deliveryMethod": "taxi"}
+    for invalid_fee in (None, -1, 125.555):
+        assert call("/api/orders", "POST", {**taxi_order, "taxiFee": invalid_fee}, owner)[0] == 400
+    assert call("/api/orders", "POST", {**taxi_order, "taxiFee": 125.50}, owner)[0] == 200
+    saved_order = next(o for o in call("/api/data", identity=owner)[1]["orders"] if o["id"] == order_id)
+    assert saved_order["basePrice"] == 5000 and saved_order["price"] == 5275.50
+    assert saved_order["packaging"] and saved_order["packagingFee"] == 150
+    assert saved_order["deliveryMethod"] == "taxi" and saved_order["taxiFee"] == 125.50
+    assert call("/api/orders", "POST", saved_order, owner)[0] == 200
+    updated = call("/api/data", identity=owner)[1]
+    assert next(o for o in updated["orders"] if o["id"] == order_id)["price"] == 5275.50
+    assert sum(p["amount"] for p in updated["payments"] if p["orderId"] == order_id) == 2000
+    assert call("/api/orders", "POST", {**saved_order, "deliveryMethod": "pickup"}, owner)[0] == 200
+    saved_order = next(o for o in call("/api/data", identity=owner)[1]["orders"] if o["id"] == order_id)
+    assert saved_order["price"] == 5150 and saved_order["taxiFee"] == 0
+    assert call("/api/orders", "POST", {**saved_order, "packaging": False}, owner)[0] == 200
+    saved_order = next(o for o in call("/api/data", identity=owner)[1]["orders"] if o["id"] == order_id)
+    assert saved_order["price"] == 5000 and saved_order["packagingFee"] == 0
+
     bouquet = {"title": "Showcase smoke test", "price": 5000, "cost": 2400, "photo": "data:image/jpeg;base64,/9j/2Q=="}
     assert call("/api/showcase", "POST", {**bouquet, "photo": "bad"}, owner)[0] == 400
     assert call("/api/showcase", "POST", {**bouquet, "price": 0.001}, owner)[0] == 400

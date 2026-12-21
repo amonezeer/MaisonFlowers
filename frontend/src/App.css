@@ -160,6 +160,24 @@ main { padding: 30px; }
 .field input[type='date']::-webkit-datetime-edit, .field input[type='time']::-webkit-datetime-edit { padding: 0; }
 .form-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
 .field-hint, .form-description { margin: -4px 0 16px; color: #bdcbb9; font-size: 12px; line-height: 1.55; }
+.packaging-button, .order-total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  margin-bottom: 16px;
+  padding: 12px 13px;
+  border: 1px solid #4b604e;
+  border-radius: 10px;
+  background: #2a392d;
+  color: #f2f5ef;
+  font-size: 14px;
+}
+.packaging-button span { display: inline-flex; align-items: center; gap: 8px; }
+.packaging-button[aria-pressed='true'] { border-color: #c5ddb7; background: #c5ddb7; color: #202c23; }
+.order-total strong { font-size: 18px; font-variant-numeric: tabular-nums; }
 .form-description { margin: 0 0 18px; }
 .submit { width: 100%; min-height: 50px; margin-top: 4px; font-size: 13px; }
 .modal-delete { margin-top: 16px; }
